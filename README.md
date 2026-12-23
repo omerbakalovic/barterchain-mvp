@@ -57,7 +57,7 @@ CHAIN_EMAIL_FROM="BarterChain <onboarding@resend.dev>"
 ```
 
 `RESEND_API_KEY` enables email notifications when someone responds on a
-`/chain/[id]` page: the operator (`CHAIN_NOTIFY_EMAIL`) is notified on every
+`/chain/[id]/[token]` page: the operator (`CHAIN_NOTIFY_EMAIL`) is notified on every
 response, and participants who accepted with an email-shaped contact are
 notified about later responses — most importantly the "everyone accepted,
 contacts are now visible" moment. Without the key, notifications are a silent
@@ -146,7 +146,7 @@ npm run test
 - `app/api/chain-proposals/route.ts` stores chain proposals and blocks overlapping active listings.
 - `app/api/waitlist/route.ts` validates and stores waitlist submissions.
 - `app/admin/signals` and `app/admin/buffer` provide read-only operator dashboards (gated by `ADMIN_SIGNALS_ACCESS_KEY` in production).
-- `app/admin/chains` lets the operator turn a manually found chain into a shareable German-language page at `/chain/[id]`, where participants confirm with one click; contacts unlock only when everyone accepted (concierge-brokering tool born from the Kleinanzeigen field test).
+- `app/admin/chains` lets the operator create an open-chain step or a ring. Each participant gets a personal German-language link at `/chain/[id]/[token]` that shows only their own trade; only that link can answer for them. In a ring, contacts unlock when everyone accepted. See [docs/open-chain.md](docs/open-chain.md) for how to run an open chain and the messages to send.
 - `lib/listing-store.ts` handles Supabase or local listing persistence.
 - `lib/buffer.ts` defines the buffer state machine, size-class pricing, and fee calculation (see [docs/buffer-model.md](docs/buffer-model.md)).
 - `lib/chain-proposal-store.ts` persists proposal lifecycle state separately from matching.

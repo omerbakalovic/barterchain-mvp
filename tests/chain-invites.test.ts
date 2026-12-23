@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 
 import {
   applyChainInviteResponse,
+  buildPersonalChainInvite,
   deriveChainInviteStatus,
-  sanitizeChainInvite,
+  findParticipantByToken,
+  getChainInviteMode,
   validateChainInviteInput,
   type ChainInvite,
 } from "@/lib/chain-invites";
@@ -40,12 +42,11 @@ test("validateChainInviteInput accepts a valid 3-participant chain", () => {
   assert.match(result.data.id, /^[a-f0-9]{12}$/);
 });
 
-test("validateChainInviteInput rejects fewer than 3 participants and bad URLs", () => {
+test("validateChainInviteInput rejects a one-person ring and bad URLs", () => {
   const tooFew = validateChainInviteInput({
     title: "Zu klein",
     participants: [
-      { label: "A", gives: "x", wants: "y" },
-      { label: "B", gives: "y", wants: "x" },
+      { label: "Mara", gives: "Ninjago", wants: "Star Wars" },
     ],
   });
   assert.equal(tooFew.success, false);
@@ -132,38 +133,96 @@ test("participants cannot respond twice and unknown participants are rejected", 
   assert.equal(unknown.success, false);
 });
 
-test("sanitizeChainInvite hides contacts until every participant accepted", () => {
-  const invite = buildInvite();
-  const first = applyChainInviteResponse({
-    invite,
-    participantId: "p1",
-    decision: "accepted",
-    contact: "sulz@example.com",
-  });
-  assert.equal(first.success, true);
-  if (!first.success) return;
+function acceptAll(invite: ChainInvite) {
+  return invite.participants.reduce((current, participant) => {
+    const result = applyChainInviteResponse({
+      invite: current,
+      participantId: participant.id,
+      decision: "accepted",
+      contact: `${participant.id}@example.com`,
+    });
+    if (!result.success) throw new Error(result.message);
+    return result.invite;
+  }, invite);
+}
 
-  const hidden = sanitizeChainInvite(first.invite);
-  assert.equal(hidden.participants.every((p) => p.contact === null), true);
-
-  const second = applyChainInviteResponse({
-    invite: first.invite,
-    participantId: "p2",
-    decision: "accepted",
+test("a ring can be a direct swap between two people", () => {
+  const result = validateChainInviteInput({
+    title: "Direkttausch",
+    participants: [
+      { label: "Mara", gives: "PS5", wants: "Xbox" },
+      { label: "Jonas", gives: "Xbox", wants: "PS5" },
+    ],
   });
-  assert.equal(second.success, true);
-  if (!second.success) return;
-  const third = applyChainInviteResponse({
-    invite: second.invite,
-    participantId: "p3",
-    decision: "accepted",
-  });
-  assert.equal(third.success, true);
-  if (!third.success) return;
+  assert.equal(result.success, true);
+  if (!result.success) return;
+  assert.equal(getChainInviteMode(result.data), "ring");
 
-  const revealed = sanitizeChainInvite(third.invite);
+  const done = acceptAll(result.data);
+  const mara = buildPersonalChainInvite(done, done.participants[0].token ?? "");
+  assert.equal(mara?.receives, "Xbox");
+  assert.equal(mara?.partners?.receivesFrom.label, "Jonas");
+  assert.equal(mara?.partners?.givesTo.label, "Jonas");
+});
+
+test("an open-chain step has exactly one participant who receives first", () => {
+  const step = { label: "Mara", gives: "Ninjago", wants: "Star Wars" };
+  const result = validateChainInviteInput({
+    mode: "open",
+    title: "Schritt 1",
+    participants: [step],
+  });
+  assert.equal(result.success, true);
+  if (!result.success) return;
+  assert.equal(getChainInviteMode(result.data), "open");
+
+  const done = acceptAll(result.data);
+  const personal = buildPersonalChainInvite(done, done.participants[0].token ?? "");
+  assert.equal(personal?.receives, "Star Wars");
+  assert.equal(personal?.gives, "Ninjago");
+  assert.equal(personal?.status, "accepted");
+  assert.equal(personal?.partners, null);
+
   assert.equal(
-    revealed.participants.find((p) => p.id === "p1")?.contact,
-    "sulz@example.com"
+    validateChainInviteInput({ mode: "open", title: "Zwei", participants: [step, step] }).success,
+    false
   );
+});
+
+test("every participant gets their own unguessable token", () => {
+  const tokens = buildInvite().participants.map((participant) => participant.token ?? "");
+  assert.ok(tokens.every((token) => /^[a-f0-9]{32}$/.test(token)));
+  assert.equal(new Set(tokens).size, tokens.length);
+});
+
+test("an invite without tokens never matches an empty or undefined token", () => {
+  const invite = buildInvite();
+  const legacy: ChainInvite = {
+    ...invite,
+    participants: invite.participants.map((participant) => ({ ...participant, token: undefined })),
+  };
+  assert.equal(findParticipantByToken(legacy, ""), null);
+  assert.equal(findParticipantByToken(legacy, "undefined"), null);
+  assert.equal(buildPersonalChainInvite(legacy, ""), null);
+});
+
+test("the personal view shows only the own trade until everyone accepted", () => {
+  const invite = buildInvite();
+  const own = invite.participants[0];
+  const pending = buildPersonalChainInvite(invite, own.token ?? "");
+  assert.equal(pending?.gives, "iPhone 17 Pro Max");
+  assert.equal(pending?.receives, "iPhone 16 Pro Max");
+  assert.equal(pending?.partners, null);
+
+  const serialized = JSON.stringify(pending);
+  for (const other of invite.participants.slice(1)) {
+    assert.equal(serialized.includes(other.label), false);
+    assert.equal(serialized.includes(other.token ?? "missing"), false);
+  }
+
+  const done = buildPersonalChainInvite(acceptAll(invite), own.token ?? "");
+  assert.deepEqual(done?.partners, {
+    receivesFrom: { label: "Langwedel", contact: "p3@example.com" },
+    givesTo: { label: "Amelie (Schwerin)", contact: "p2@example.com" },
+  });
 });

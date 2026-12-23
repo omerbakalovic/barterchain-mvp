@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 
 import { canAccessAdminSignals } from "@/lib/admin-access";
 import {
+  buildPersonalInvitePath,
   deriveChainInviteStatus,
   validateChainInviteInput,
 } from "@/lib/chain-invites";
@@ -66,7 +67,10 @@ export async function POST(request: Request) {
     {
       message: "Chain invite created.",
       invite: validation.data,
-      url: `/chain/${validation.data.id}`,
+      links: validation.data.participants.map((participant) => ({
+        label: participant.label,
+        path: buildPersonalInvitePath(validation.data.id, participant.token ?? ""),
+      })),
     },
     { status: 201 }
   );

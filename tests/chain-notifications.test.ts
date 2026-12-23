@@ -7,7 +7,7 @@ import {
   type ChainInvite,
 } from "@/lib/chain-invites";
 import {
-  buildChainInviteNotification,
+  buildChainInviteNotifications,
   isLikelyEmail,
   sendChainInviteNotifications,
 } from "@/lib/chain-notifications";
@@ -47,91 +47,75 @@ test("isLikelyEmail separates emails from phone numbers and junk", () => {
   assert.equal(isLikelyEmail(null), false);
 });
 
-test("first acceptance notifies only the operator", () => {
-  const invite = accept(buildInvite(), "p1", "sulz@example.com");
-
-  const notification = buildChainInviteNotification({
+function notify(
+  invite: ChainInvite,
+  respondedParticipantId: string,
+  decision: "accepted" | "declined",
+  operatorEmail: string | null = "omer@example.com"
+) {
+  return buildChainInviteNotifications({
     invite,
-    respondedParticipantId: "p1",
-    decision: "accepted",
-    baseUrl: "https://example.com",
-    operatorEmail: "omer@example.com",
+    respondedParticipantId,
+    decision,
+    baseUrl: "https://example.com/",
+    operatorEmail,
   });
+}
 
-  assert.ok(notification);
-  assert.deepEqual(notification?.recipients, ["omer@example.com"]);
-  assert.match(notification?.subject ?? "", /ist dabei \(1\/3\)/);
-  assert.match(notification?.text ?? "", /Sulz \(Essen\)/);
-  assert.match(notification?.text ?? "", /https:\/\/example\.com\/chain\//);
+test("first acceptance notifies only the operator, with the contact", () => {
+  const notifications = notify(accept(buildInvite(), "p1", "sulz@example.com"), "p1", "accepted");
+
+  assert.deepEqual(notifications.map((entry) => entry.recipient), ["omer@example.com"]);
+  assert.match(notifications[0].subject, /Sulz \(Essen\) hat zugesagt \(1\/3\)/);
+  assert.match(notifications[0].text, /sulz@example\.com/);
+  assert.match(notifications[0].text, /https:\/\/example\.com\/admin\/chains/);
 });
 
-test("later acceptances also notify accepted participants with email contacts", () => {
+test("participants get their own personal link and no names", () => {
   let invite = accept(buildInvite(), "p1", "sulz@example.com");
   invite = accept(invite, "p2", "0176 999999");
   invite = accept(invite, "p3", "langwedel@example.com");
 
-  const notification = buildChainInviteNotification({
-    invite,
-    respondedParticipantId: "p3",
-    decision: "accepted",
-    baseUrl: "https://example.com",
-    operatorEmail: "omer@example.com",
-  });
-
-  assert.ok(notification);
+  const notifications = notify(invite, "p3", "accepted");
   assert.deepEqual(
-    [...(notification?.recipients ?? [])].sort(),
+    notifications.map((entry) => entry.recipient).sort(),
     ["omer@example.com", "sulz@example.com"],
     "responder excluded, phone-number contact excluded, operator included"
   );
-  assert.match(notification?.subject ?? "", /Alle haben zugesagt/);
-  assert.match(notification?.text ?? "", /Kontakte sind jetzt auf der Seite sichtbar/);
+
+  const sulz = notifications.find((entry) => entry.recipient === "sulz@example.com");
+  assert.match(sulz?.subject ?? "", /Alle haben zugesagt/);
+  assert.ok(sulz?.text.includes(`/chain/${invite.id}/${invite.participants[0].token}`));
+  assert.equal(sulz?.text.includes("Langwedel"), false);
+  assert.equal(sulz?.text.includes(invite.participants[2].token ?? "missing"), false);
 });
 
-test("a decline produces the geplatzt notification", () => {
-  const invite = accept(buildInvite(), "p1", "sulz@example.com");
+test("a decline tells participants without naming who declined", () => {
   const declined = applyChainInviteResponse({
-    invite,
+    invite: accept(buildInvite(), "p1", "sulz@example.com"),
     participantId: "p2",
     decision: "declined",
   });
-  assert.equal(declined.success, true);
-  if (!declined.success) return;
+  if (!declined.success) throw new Error("unreachable");
 
-  const notification = buildChainInviteNotification({
-    invite: declined.invite,
-    respondedParticipantId: "p2",
-    decision: "declined",
-    baseUrl: "https://example.com",
-    operatorEmail: "omer@example.com",
-  });
+  const notifications = notify(declined.invite, "p2", "declined");
+  const operator = notifications.find((entry) => entry.recipient === "omer@example.com");
+  const sulz = notifications.find((entry) => entry.recipient === "sulz@example.com");
 
-  assert.match(notification?.subject ?? "", /geplatzt/);
-  assert.match(notification?.text ?? "", /abgesagt/);
+  assert.match(operator?.text ?? "", /Amelie \(Schwerin\) hat .* abgesagt/);
+  assert.match(sulz?.subject ?? "", /geplatzt/);
+  assert.equal(sulz?.text.includes("Amelie"), false);
 });
 
 test("no recipients means no notification, and operator email is deduped", () => {
   const invite = accept(buildInvite(), "p1");
+  assert.deepEqual(notify(invite, "p1", "accepted", null), []);
 
-  const none = buildChainInviteNotification({
-    invite,
-    respondedParticipantId: "p1",
-    decision: "accepted",
-    baseUrl: "https://example.com",
-    operatorEmail: null,
-  });
-  assert.equal(none, null);
-
-  let full = accept(invite, "p2", "omer@example.com");
-  full = accept(full, "p3");
-  const deduped = buildChainInviteNotification({
-    invite: full,
-    respondedParticipantId: "p3",
-    decision: "accepted",
-    baseUrl: "https://example.com",
-    operatorEmail: "Omer@Example.com",
-  });
-  assert.deepEqual(deduped?.recipients, ["omer@example.com"]);
+  const full = accept(accept(invite, "p2", "omer@example.com"), "p3");
+  assert.deepEqual(
+    notify(full, "p3", "accepted", "Omer@Example.com").map((entry) => entry.recipient),
+    ["omer@example.com"]
+  );
 });
 
 test("sendChainInviteNotifications is a no-op without RESEND_API_KEY", async () => {

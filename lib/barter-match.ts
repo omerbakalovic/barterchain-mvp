@@ -57,7 +57,7 @@ export function enumerateChainsForListingInListings(
       return;
     }
 
-    if (path.length >= 3 && canTrade(current, start)) {
+    if (path.length >= 2 && canTrade(current, start)) {
       const canonical = canonicalizeCycle(path);
 
       if (!seen.has(canonical)) {

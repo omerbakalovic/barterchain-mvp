@@ -1,4 +1,5 @@
 import {
+  buildPersonalInvitePath,
   deriveChainInviteStatus,
   type ChainInvite,
   type ChainInviteDecision,
@@ -11,92 +12,105 @@ export function isLikelyEmail(value: string | null | undefined): value is string
 }
 
 export type ChainNotification = {
-  recipients: string[];
+  recipient: string;
   subject: string;
   text: string;
 };
 
 /**
- * Build the notification for a response event. Pure so it can be tested
+ * Build the notifications for a response event. Pure so it can be tested
  * without any mail infrastructure.
  *
  * Recipients are people who have already consented into the loop: the
  * operator (if configured) plus every participant who accepted AND left
  * an email-shaped contact — excluding whoever just responded (they were
  * on the page and already know).
+ *
+ * Only the operator learns who responded. Participants get their own
+ * personal link and no names, because they never see the rest of the chain.
  */
-export function buildChainInviteNotification(input: {
+export function buildChainInviteNotifications(input: {
   invite: ChainInvite;
   respondedParticipantId: string;
   decision: ChainInviteDecision;
   baseUrl: string;
   operatorEmail?: string | null;
-}): ChainNotification | null {
-  const { invite, respondedParticipantId, decision, baseUrl, operatorEmail } = input;
+}): ChainNotification[] {
+  const { invite, respondedParticipantId, decision, operatorEmail } = input;
 
+  const baseUrl = input.baseUrl.replace(/\/$/, "");
   const responder = invite.participants.find((p) => p.id === respondedParticipantId);
   const responderLabel = responder?.label ?? "Ein Teilnehmer";
-  const status = deriveChainInviteStatus(invite);
+  const complete = deriveChainInviteStatus(invite) === "accepted";
   const acceptedCount = invite.participants.filter((p) => p.status === "accepted").length;
-  const total = invite.participants.length;
-  const chainUrl = `${baseUrl.replace(/\/$/, "")}/chain/${invite.id}`;
+  const progress = `${acceptedCount}/${invite.participants.length}`;
 
-  const recipients = new Set<string>();
+  const notifications = new Map<string, ChainNotification>();
 
   if (isLikelyEmail(operatorEmail)) {
-    recipients.add(operatorEmail.trim().toLowerCase());
+    const recipient = operatorEmail.trim().toLowerCase();
+    const outcome =
+      decision === "declined" ? "abgesagt" : complete ? "zugesagt, alle sind dabei" : "zugesagt";
+
+    notifications.set(recipient, {
+      recipient,
+      subject: `Tausch "${invite.title}": ${responderLabel} hat ${outcome} (${progress})`,
+      text: [
+        `${responderLabel} hat beim Tausch "${invite.title}" ${outcome}.`,
+        `Gibt: ${responder?.gives ?? "?"}`,
+        `Sucht: ${responder?.wants ?? "?"}`,
+        `Kontakt: ${responder?.contact ?? "keiner hinterlassen"}`,
+        "",
+        `Übersicht (mit deinem Schlüssel öffnen): ${baseUrl}/admin/chains`,
+      ].join("\n"),
+    });
   }
 
   for (const participant of invite.participants) {
     if (
-      participant.id !== respondedParticipantId &&
-      participant.status === "accepted" &&
-      isLikelyEmail(participant.contact)
+      participant.id === respondedParticipantId ||
+      participant.status !== "accepted" ||
+      !participant.token ||
+      !isLikelyEmail(participant.contact)
     ) {
-      recipients.add(participant.contact.trim().toLowerCase());
+      continue;
+    }
+
+    const recipient = participant.contact.trim().toLowerCase();
+
+    if (notifications.has(recipient)) {
+      continue;
+    }
+
+    const link = `Deine Seite: ${baseUrl}${buildPersonalInvitePath(invite.id, participant.token)}`;
+
+    if (decision === "declined") {
+      notifications.set(recipient, {
+        recipient,
+        subject: `Tausch "${invite.title}": leider geplatzt`,
+        text: ["Jemand hat abgesagt, der Tausch kommt leider nicht zustande.", "", link].join("\n"),
+      });
+    } else if (complete) {
+      notifications.set(recipient, {
+        recipient,
+        subject: `Tausch "${invite.title}": Alle haben zugesagt!`,
+        text: [
+          "Alle sind dabei, der Tausch steht.",
+          "Auf deiner Seite siehst du jetzt, von wem du bekommst und an wen du schickst.",
+          "",
+          link,
+        ].join("\n"),
+      });
+    } else {
+      notifications.set(recipient, {
+        recipient,
+        subject: `Tausch "${invite.title}": weitere Zusage (${progress})`,
+        text: ["Eine weitere Person hat zugesagt.", "", link].join("\n"),
+      });
     }
   }
 
-  if (recipients.size === 0) {
-    return null;
-  }
-
-  let subject: string;
-  let body: string;
-
-  if (decision === "declined") {
-    subject = `Ringtausch "${invite.title}": leider geplatzt`;
-    body = [
-      `${responderLabel} hat beim Ringtausch "${invite.title}" abgesagt.`,
-      "Damit kommt dieser Ring leider nicht zustande.",
-      "",
-      `Details: ${chainUrl}`,
-    ].join("\n");
-  } else if (status === "accepted") {
-    subject = `Ringtausch "${invite.title}": Alle haben zugesagt! 🎉`;
-    body = [
-      `${responderLabel} hat als Letzte(r) zugesagt — der Ring steht!`,
-      "Die geteilten Kontakte sind jetzt auf der Seite sichtbar.",
-      "Schreibt euch direkt und klärt den Versand gemeinsam:",
-      "alle verschicken gleichzeitig und teilen vorher die Sendungsnummern.",
-      "",
-      `Zur Kette: ${chainUrl}`,
-    ].join("\n");
-  } else {
-    subject = `Ringtausch "${invite.title}": ${responderLabel} ist dabei (${acceptedCount}/${total})`;
-    body = [
-      `${responderLabel} hat beim Ringtausch "${invite.title}" zugesagt.`,
-      `Stand: ${acceptedCount} von ${total} Zusagen.`,
-      "",
-      `Zur Kette: ${chainUrl}`,
-    ].join("\n");
-  }
-
-  return {
-    recipients: [...recipients],
-    subject,
-    text: body,
-  };
+  return [...notifications.values()];
 }
 
 /**
@@ -119,19 +133,15 @@ export async function sendChainInviteNotifications(
     return { sent: 0 };
   }
 
-  const notification = buildChainInviteNotification({
+  const notifications = buildChainInviteNotifications({
     ...input,
     operatorEmail: env.CHAIN_NOTIFY_EMAIL ?? null,
   });
 
-  if (!notification) {
-    return { sent: 0 };
-  }
-
   const from = env.CHAIN_EMAIL_FROM || "BarterChain <onboarding@resend.dev>";
   let sent = 0;
 
-  for (const recipient of notification.recipients) {
+  for (const { recipient, subject, text } of notifications) {
     try {
       const response = await fetch("https://api.resend.com/emails", {
         method: "POST",
@@ -142,8 +152,8 @@ export async function sendChainInviteNotifications(
         body: JSON.stringify({
           from,
           to: recipient,
-          subject: notification.subject,
-          text: notification.text,
+          subject,
+          text,
         }),
       });
 

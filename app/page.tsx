@@ -959,6 +959,7 @@ export default function LandingPage() {
                       onChange={(event) => setMaxHops(event.target.value)}
                       className="h-12 w-full rounded-2xl border border-slate-200 bg-white px-4 text-base text-slate-900 focus:border-amber-400 focus:outline-none"
                     >
+                      <option value="2">2 hops (direct swap)</option>
                       <option value="3">3 hops</option>
                       <option value="4">4 hops</option>
                       <option value="5">5 hops</option>

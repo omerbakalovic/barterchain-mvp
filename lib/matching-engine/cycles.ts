@@ -21,7 +21,7 @@ export function detectSimpleCycles(graph: MatchingGraph, maxCycleLength = 8) {
 
       for (const nextId of neighbors) {
         if (nextId === startId) {
-          if (path.length >= 3 && path.length <= maxCycleLength) {
+          if (path.length >= 2 && path.length <= maxCycleLength) {
             const cycle = [...path];
             const key = canonicalizeCycle(cycle);
 

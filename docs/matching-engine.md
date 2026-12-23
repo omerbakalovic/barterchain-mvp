@@ -71,7 +71,7 @@ flow and do not use the matcher path convention.
 ## Cycle Detection
 Cycle detection currently uses deterministic DFS with canonicalization rules:
 
-- simple cycles only
+- simple cycles only, from direct two-person swaps upwards
 - maximum cycle length is configurable, defaulting to 8
 - duplicate cycles are removed by canonical rotation
 - traversal only expands nodes whose ids are lexicographically `>=` the start id, which prevents repeated discovery of the same cycle in different rotations

@@ -2,8 +2,10 @@ import { NextResponse } from "next/server";
 
 import {
   applyChainInviteResponse,
+  buildPersonalChainInvite,
   deriveChainInviteStatus,
-  sanitizeChainInvite,
+  findParticipantByToken,
+  getChainInviteMode,
   type ChainInviteDecision,
 } from "@/lib/chain-invites";
 import {
@@ -40,15 +42,15 @@ export async function POST(
     );
   }
 
-  const participantId = `${payload.participantId ?? ""}`.trim();
+  const token = `${payload.token ?? ""}`.trim();
   const decision = resolveDecision(payload.decision);
   const contact =
     typeof payload.contact === "string" && payload.contact.trim()
       ? payload.contact
       : undefined;
 
-  if (!participantId) {
-    return NextResponse.json({ message: "participantId is required." }, { status: 400 });
+  if (!token) {
+    return NextResponse.json({ message: "token is required." }, { status: 400 });
   }
 
   if (!decision) {
@@ -58,9 +60,15 @@ export async function POST(
     );
   }
 
+  const participant = findParticipantByToken(invite, token);
+
+  if (!participant) {
+    return NextResponse.json({ message: "Chain not found." }, { status: 404 });
+  }
+
   const result = applyChainInviteResponse({
     invite,
-    participantId,
+    participantId: participant.id,
     decision,
     contact,
   });
@@ -80,24 +88,21 @@ export async function POST(
 
   await sendChainInviteNotifications({
     invite: updated,
-    respondedParticipantId: participantId,
+    respondedParticipantId: participant.id,
     decision,
     baseUrl: new URL(request.url).origin,
   });
 
-  const sanitized = sanitizeChainInvite(updated);
-  const status = deriveChainInviteStatus(sanitized);
+  const ringComplete =
+    getChainInviteMode(updated) === "ring" && deriveChainInviteStatus(updated) === "accepted";
 
   return NextResponse.json({
     message:
-      status === "accepted"
+      ringComplete
         ? "Alle Teilnehmer haben zugesagt."
         : decision === "accepted"
           ? "Zusage gespeichert."
           : "Absage gespeichert.",
-    invite: {
-      ...sanitized,
-      status,
-    },
+    invite: buildPersonalChainInvite(updated, token),
   });
 }

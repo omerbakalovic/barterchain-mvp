@@ -109,8 +109,8 @@ export function validateChainProposalInput(
     errors.push("Chain score must be a valid number.");
   }
 
-  if (listings.length < 3) {
-    errors.push("Chain proposals require at least 3 participating listings.");
+  if (listings.length < 2) {
+    errors.push("Chain proposals require at least 2 participating listings.");
   }
 
   const normalizedListings: BarterListing[] = [];

@@ -81,3 +81,24 @@ test("engine handles a larger synthetic network deterministically", () => {
   assert.equal(result.candidateCycles.length, 12);
   assert.deepEqual(firstPass, secondPass);
 });
+
+test("engine detects a direct swap once", () => {
+  const result = runMatchingEngine([
+    createListing("a", "u1", "PS5", ["Xbox Series X"]),
+    createListing("b", "u2", "Xbox Series X", ["PS5"]),
+  ]);
+
+  assert.deepEqual(
+    result.candidateCycles.map((cycle) => cycle.listingIds),
+    [["a", "b"]]
+  );
+});
+
+test("engine never swaps two listings of the same owner", () => {
+  const result = runMatchingEngine([
+    createListing("a", "u1", "PS5", ["Xbox Series X"]),
+    createListing("b", "u1", "Xbox Series X", ["PS5"]),
+  ]);
+
+  assert.equal(result.candidateCycles.length, 0);
+});

@@ -5,7 +5,6 @@ import path from "node:path";
 import { mkdtemp, rm } from "node:fs/promises";
 
 import { GET as listInvites, POST as createInvite } from "@/app/api/chain-invites/route";
-import { GET as getInvite } from "@/app/api/chain-invites/[id]/route";
 import { POST as respond } from "@/app/api/chain-invites/[id]/respond/route";
 
 const originalDataDir = process.env.BARTERCHAIN_DATA_DIR;
@@ -57,69 +56,95 @@ function respondRequest(id: string, body: Record<string, unknown>) {
   ] as const;
 }
 
-test("full lifecycle: create, respond, contacts revealed only when all accepted", async () => {
-  await useTempDataDir();
+type Created = {
+  invite: { id: string; participants: Array<{ token: string }> };
+  links: Array<{ label: string; path: string }>;
+};
 
-  const createResponse = await createInvite(buildCreateRequest());
-  assert.equal(createResponse.status, 201);
-  const created = (await createResponse.json()) as {
-    invite: { id: string };
-    url: string;
+type Personal = {
+  message: string;
+  invite: {
+    status: string;
+    ownStatus: string;
+    partners: { receivesFrom: { contact: string | null } } | null;
   };
-  assert.match(created.url, /^\/chain\//);
+};
 
-  const id = created.invite.id;
+async function createForTest(extra: Record<string, unknown> = {}) {
+  const response = await createInvite(buildCreateRequest(extra));
+  assert.equal(response.status, 201);
+  const created = (await response.json()) as Created;
+  return {
+    id: created.invite.id,
+    tokens: created.invite.participants.map((participant) => participant.token),
+    links: created.links,
+  };
+}
+
+test("full lifecycle: personal links, contacts revealed only when all accepted", async () => {
+  await useTempDataDir();
+  const { id, tokens, links } = await createForTest();
+  assert.deepEqual(
+    links.map((link) => link.path),
+    tokens.map((token) => `/chain/${id}/${token}`)
+  );
 
   const first = await respond(
-    ...respondRequest(id, { participantId: "p1", decision: "accepted", contact: "sulz@example.com" })
+    ...respondRequest(id, { token: tokens[0], decision: "accepted", contact: "sulz@example.com" })
   );
   assert.equal(first.status, 200);
-  const firstPayload = (await first.json()) as {
-    invite: { status: string; participants: Array<{ contact: string | null }> };
-  };
+  const firstPayload = (await first.json()) as Personal;
   assert.equal(firstPayload.invite.status, "pending");
-  assert.equal(
-    firstPayload.invite.participants.every((p) => p.contact === null),
-    true,
-    "contacts must stay hidden while pending"
-  );
+  assert.equal(firstPayload.invite.ownStatus, "accepted");
+  assert.equal(firstPayload.invite.partners, null, "contacts must stay hidden while pending");
 
-  await respond(...respondRequest(id, { participantId: "p2", decision: "accepted" }));
-  const last = await respond(
-    ...respondRequest(id, { participantId: "p3", decision: "accepted", contact: "lw@example.com" })
-  );
-  const lastPayload = (await last.json()) as {
-    invite: { status: string; participants: Array<{ id: string; contact: string | null }> };
-  };
+  await respond(...respondRequest(id, { token: tokens[1], decision: "accepted" }));
+  const last = await respond(...respondRequest(id, { token: tokens[2], decision: "accepted" }));
+  const lastText = await last.text();
+  const lastPayload = JSON.parse(lastText) as Personal;
   assert.equal(lastPayload.invite.status, "accepted");
-  assert.equal(
-    lastPayload.invite.participants.find((p) => p.id === "p1")?.contact,
-    "sulz@example.com"
-  );
+  assert.equal(lastPayload.message, "Alle Teilnehmer haben zugesagt.");
+  assert.equal(lastText.includes(tokens[0]), false, "other people's tokens must never leak");
+});
 
-  const getResponse = await getInvite(
-    new Request(`http://localhost:3000/api/chain-invites/${id}`),
-    { params: Promise.resolve({ id }) }
+test("nobody can respond with a participant id or a foreign token", async () => {
+  await useTempDataDir();
+  const { id } = await createForTest();
+  const other = await createForTest();
+
+  const byId = await respond(...respondRequest(id, { participantId: "p1", decision: "declined" }));
+  assert.equal(byId.status, 400);
+
+  const foreign = await respond(
+    ...respondRequest(id, { token: other.tokens[0], decision: "declined" })
   );
-  const getPayload = (await getResponse.json()) as { invite: { status: string } };
-  assert.equal(getPayload.invite.status, "accepted");
+  assert.equal(foreign.status, 404);
+});
+
+test("an open-chain step is complete after one acceptance", async () => {
+  await useTempDataDir();
+  const { id, tokens } = await createForTest({
+    mode: "open",
+    participants: [{ label: "Mara", gives: "Ninjago", wants: "Star Wars" }],
+  });
+
+  const response = await respond(...respondRequest(id, { token: tokens[0], decision: "accepted" }));
+  const payload = (await response.json()) as Personal;
+  assert.equal(payload.invite.status, "accepted");
+  assert.equal(payload.message, "Zusage gespeichert.");
 });
 
 test("responding twice or after a decline returns 409", async () => {
   await useTempDataDir();
-  const createResponse = await createInvite(buildCreateRequest());
-  const created = (await createResponse.json()) as { invite: { id: string } };
-  const id = created.invite.id;
+  const { id, tokens } = await createForTest();
 
-  await respond(...respondRequest(id, { participantId: "p1", decision: "accepted" }));
-  const again = await respond(...respondRequest(id, { participantId: "p1", decision: "accepted" }));
+  await respond(...respondRequest(id, { token: tokens[0], decision: "accepted" }));
+  const again = await respond(...respondRequest(id, { token: tokens[0], decision: "accepted" }));
   assert.equal(again.status, 409);
 
-  await respond(...respondRequest(id, { participantId: "p2", decision: "declined" }));
-  const afterDecline = await respond(
-    ...respondRequest(id, { participantId: "p3", decision: "accepted" })
-  );
-  assert.equal(afterDecline.status, 409);
+  await respond(...respondRequest(id, { token: tokens[1], decision: "declined" }));
+  const late = await respond(...respondRequest(id, { token: tokens[2], decision: "accepted" }));
+  assert.equal(late.status, 409);
 });
 
 test("creation is gated by the admin key in production", async () => {
@@ -134,51 +159,36 @@ test("creation is gated by the admin key in production", async () => {
   assert.equal(withKey.status, 201);
 });
 
-test("listing requires the admin key in production but the public GET does not", async () => {
+test("listing requires the admin key in production", async () => {
   await useTempDataDir();
-
-  const createResponse = await createInvite(buildCreateRequest());
-  const created = (await createResponse.json()) as { invite: { id: string } };
+  await createForTest();
 
   process.env.NODE_ENV = "production";
   process.env.ADMIN_SIGNALS_ACCESS_KEY = "secret";
 
-  const listBlocked = await listInvites(
-    new Request("http://localhost:3000/api/chain-invites")
-  );
-  assert.equal(listBlocked.status, 404);
+  const blocked = await listInvites(new Request("http://localhost:3000/api/chain-invites"));
+  assert.equal(blocked.status, 404);
 
-  const listAllowed = await listInvites(
+  const allowed = await listInvites(
     new Request("http://localhost:3000/api/chain-invites?key=secret")
   );
-  assert.equal(listAllowed.status, 200);
-
-  const publicGet = await getInvite(
-    new Request(`http://localhost:3000/api/chain-invites/${created.invite.id}`),
-    { params: Promise.resolve({ id: created.invite.id }) }
-  );
-  assert.equal(publicGet.status, 200);
+  assert.equal(allowed.status, 200);
 });
 
 test("unknown chain and invalid payloads are rejected", async () => {
   await useTempDataDir();
+  const { id, tokens } = await createForTest();
 
-  const missing = await getInvite(
-    new Request("http://localhost:3000/api/chain-invites/nope"),
-    { params: Promise.resolve({ id: "nope" }) }
+  const missing = await respond(
+    ...respondRequest("nope", { token: tokens[0], decision: "accepted" })
   );
   assert.equal(missing.status, 404);
 
-  const createResponse = await createInvite(buildCreateRequest());
-  const created = (await createResponse.json()) as { invite: { id: string } };
-
   const badDecision = await respond(
-    ...respondRequest(created.invite.id, { participantId: "p1", decision: "maybe" })
+    ...respondRequest(id, { token: tokens[0], decision: "maybe" })
   );
   assert.equal(badDecision.status, 400);
 
-  const noParticipant = await respond(
-    ...respondRequest(created.invite.id, { decision: "accepted" })
-  );
-  assert.equal(noParticipant.status, 400);
+  const noToken = await respond(...respondRequest(id, { decision: "accepted" }));
+  assert.equal(noToken.status, 400);
 });

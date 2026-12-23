@@ -6,7 +6,13 @@ import { CheckCircle2, Copy, LoaderCircle, Plus, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { type ChainInvite, type ChainInviteStatus } from "@/lib/chain-invites";
+import {
+  buildPersonalInvitePath,
+  getChainInviteMode,
+  type ChainInvite,
+  type ChainInviteMode,
+  type ChainInviteStatus,
+} from "@/lib/chain-invites";
 import { readJsonResponse } from "@/lib/read-json-response";
 
 type InviteWithStatus = ChainInvite & { status: ChainInviteStatus };
@@ -20,10 +26,20 @@ type ParticipantDraft = {
 
 const emptyParticipant: ParticipantDraft = { label: "", gives: "", wants: "", listingUrl: "" };
 
+function emptyDrafts(mode: ChainInviteMode): ParticipantDraft[] {
+  return Array.from({ length: mode === "open" ? 1 : 3 }, () => ({ ...emptyParticipant }));
+}
+
 const statusLabels: Record<string, string> = {
   pending: "offen",
   accepted: "komplett",
   declined: "geplatzt",
+};
+
+const participantStatusLabels: Record<string, string> = {
+  pending: "offen",
+  accepted: "dabei",
+  declined: "abgesagt",
 };
 
 function AdminChainsContent() {
@@ -32,15 +48,12 @@ function AdminChainsContent() {
 
   const [title, setTitle] = useState("");
   const [note, setNote] = useState("");
-  const [participants, setParticipants] = useState<ParticipantDraft[]>([
-    { ...emptyParticipant },
-    { ...emptyParticipant },
-    { ...emptyParticipant },
-  ]);
+  const [mode, setMode] = useState<ChainInviteMode>("open");
+  const [participants, setParticipants] = useState<ParticipantDraft[]>(() => emptyDrafts("open"));
   const [creating, setCreating] = useState(false);
   const [message, setMessage] = useState("");
   const [messageTone, setMessageTone] = useState<"success" | "error">("success");
-  const [createdUrl, setCreatedUrl] = useState("");
+  const [createdLinks, setCreatedLinks] = useState<Array<{ label: string; path: string }>>([]);
   const [invites, setInvites] = useState<InviteWithStatus[]>([]);
   const [copied, setCopied] = useState("");
 
@@ -70,7 +83,7 @@ function AdminChainsContent() {
   async function handleCreate() {
     setCreating(true);
     setMessage("");
-    setCreatedUrl("");
+    setCreatedLinks([]);
 
     try {
       const response = await fetch("/api/chain-invites", {
@@ -78,6 +91,7 @@ function AdminChainsContent() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           key: accessKey,
+          mode,
           title,
           note,
           participants,
@@ -85,21 +99,20 @@ function AdminChainsContent() {
       });
       const payload = await readJsonResponse<{
         message?: string;
-        url?: string;
+        links?: Array<{ label: string; path: string }>;
         errors?: string[];
       }>(response);
 
-      if (!response.ok || !payload.url) {
+      if (!response.ok || !payload.links) {
         throw new Error(payload.errors?.[0] || payload.message || "Could not create chain.");
       }
 
-      const absolute = `${window.location.origin}${payload.url}`;
-      setCreatedUrl(absolute);
+      setCreatedLinks(payload.links);
       setMessageTone("success");
-      setMessage("Chain created — share the link below with every participant.");
+      setMessage("Created. Each link belongs to one person, so send it only to them.");
       setTitle("");
       setNote("");
-      setParticipants([{ ...emptyParticipant }, { ...emptyParticipant }, { ...emptyParticipant }]);
+      setParticipants(emptyDrafts(mode));
       void loadInvites();
     } catch (error) {
       setMessageTone("error");
@@ -109,14 +122,35 @@ function AdminChainsContent() {
     }
   }
 
-  async function copyUrl(url: string) {
+  function changeMode(next: ChainInviteMode) {
+    if (next !== mode) {
+      setMode(next);
+      setParticipants(emptyDrafts(next));
+    }
+  }
+
+  async function copyPersonalLink(path: string) {
     try {
-      await navigator.clipboard.writeText(url);
-      setCopied(url);
+      await navigator.clipboard.writeText(`${window.location.origin}${path}`);
+      setCopied(path);
       window.setTimeout(() => setCopied(""), 2000);
     } catch {
       // clipboard unavailable; user can copy manually
     }
+  }
+
+  function copyButton(path: string) {
+    return (
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="rounded-full border-slate-300 bg-white text-slate-700"
+        onClick={() => void copyPersonalLink(path)}
+      >
+        <Copy className="size-4" /> {copied === path ? "Copied!" : "Copy personal link"}
+      </Button>
+    );
   }
 
   const inputClass =
@@ -133,10 +167,9 @@ function AdminChainsContent() {
             Chain invites
           </h1>
           <p className="mt-3 max-w-3xl text-sm leading-7 text-slate-600">
-            Turn a manually found chain into a shareable page: enter the participants in loop
-            order (each gives to the next, the last gives to the first), create, and send every
-            participant the same link. They confirm on the page; contacts unlock when everyone
-            accepted.
+            Every participant gets a personal link that shows only their own trade. An open-chain
+            step is one person who receives first and sends on afterwards. A ring is a closed loop
+            where everyone confirms before anyone ships.
           </p>
         </div>
 
@@ -144,18 +177,37 @@ function AdminChainsContent() {
           <CardHeader className="p-6 pb-3">
             <CardTitle className="text-2xl font-black text-slate-950">New chain</CardTitle>
             <CardDescription className="text-sm leading-6 text-slate-600">
-              Loop order matters: participant 1 gives to participant 2, and the last one gives back
-              to participant 1.
+              {mode === "open"
+                ? "One person per step. Create the next step once this person has their item."
+                : "Loop order matters: participant 1 gives to participant 2, and the last one gives back to participant 1."}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4 p-6 pt-0">
+            <div className="flex flex-wrap gap-2">
+              {(["open", "ring"] as const).map((option) => (
+                <Button
+                  key={option}
+                  type="button"
+                  size="sm"
+                  variant={mode === option ? "default" : "outline"}
+                  aria-pressed={mode === option}
+                  className="rounded-full"
+                  onClick={() => changeMode(option)}
+                >
+                  {option === "open" ? "Open-chain step" : "Ring"}
+                </Button>
+              ))}
+            </div>
+
             <div className="grid gap-4 md:grid-cols-2">
               <label className="block">
-                <span className="mb-2 block text-sm font-semibold text-slate-700">Title</span>
+                <span className="mb-2 block text-sm font-semibold text-slate-700">
+                  Title (for you and in emails)
+                </span>
                 <input
                   value={title}
                   onChange={(event) => setTitle(event.target.value)}
-                  placeholder="Apple-Kaskade"
+                  placeholder="LEGO-Kette, Schritt 1"
                   className={inputClass}
                 />
               </label>
@@ -166,7 +218,7 @@ function AdminChainsContent() {
                 <input
                   value={note}
                   onChange={(event) => setNote(event.target.value)}
-                  placeholder="Gefunden am 19.07. auf Kleinanzeigen"
+                  placeholder="Gefunden über deine Kleinanzeige"
                   className={inputClass}
                 />
               </label>
@@ -181,7 +233,7 @@ function AdminChainsContent() {
                   <p className="text-sm font-bold uppercase tracking-[0.18em] text-slate-700">
                     Participant {index + 1}
                   </p>
-                  {participants.length > 3 ? (
+                  {mode === "ring" && participants.length > 2 ? (
                     <Button
                       type="button"
                       size="sm"
@@ -199,7 +251,7 @@ function AdminChainsContent() {
                   <input
                     value={participant.label}
                     onChange={(event) => updateParticipant(index, { label: event.target.value })}
-                    placeholder="Name / Ort (z.B. Sulz aus Essen)"
+                    placeholder="Name, shown to them (z.B. Mara)"
                     className={inputClass}
                   />
                   <input
@@ -213,13 +265,13 @@ function AdminChainsContent() {
                   <input
                     value={participant.gives}
                     onChange={(event) => updateParticipant(index, { gives: event.target.value })}
-                    placeholder="Gibt (z.B. iPhone 17 Pro Max)"
+                    placeholder="Gibt (z.B. LEGO Ninjago Figuren)"
                     className={inputClass}
                   />
                   <input
                     value={participant.wants}
                     onChange={(event) => updateParticipant(index, { wants: event.target.value })}
-                    placeholder="Sucht (z.B. iPhone 16 Pro Max)"
+                    placeholder={mode === "open" ? "Bekommt zuerst (z.B. LEGO Star Wars 75345)" : "Sucht (z.B. LEGO Star Wars 75345)"}
                     className={inputClass}
                   />
                 </div>
@@ -227,14 +279,18 @@ function AdminChainsContent() {
             ))}
 
             <div className="flex flex-wrap gap-3">
-              <Button
-                type="button"
-                variant="outline"
-                className="rounded-full border-slate-300 bg-white text-slate-700"
-                onClick={() => setParticipants((current) => [...current, { ...emptyParticipant }])}
-              >
-                <Plus className="size-4" /> Add participant
-              </Button>
+              {mode === "ring" ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="rounded-full border-slate-300 bg-white text-slate-700"
+                  onClick={() =>
+                    setParticipants((current) => [...current, { ...emptyParticipant }])
+                  }
+                >
+                  <Plus className="size-4" /> Add participant
+                </Button>
+              ) : null}
               <Button
                 type="button"
                 disabled={creating}
@@ -242,7 +298,7 @@ function AdminChainsContent() {
                 onClick={() => void handleCreate()}
               >
                 {creating ? <LoaderCircle className="size-4 animate-spin" /> : <CheckCircle2 className="size-4" />}
-                Create chain
+                {mode === "open" ? "Create step" : "Create ring"}
               </Button>
             </div>
 
@@ -258,20 +314,15 @@ function AdminChainsContent() {
               </p>
             ) : null}
 
-            {createdUrl ? (
-              <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3">
-                <span className="font-mono text-sm text-emerald-900">{createdUrl}</span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="rounded-full border-emerald-300 bg-white text-emerald-800"
-                  onClick={() => void copyUrl(createdUrl)}
-                >
-                  <Copy className="size-4" /> {copied === createdUrl ? "Copied!" : "Copy"}
-                </Button>
+            {createdLinks.map((link) => (
+              <div
+                key={link.path}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3"
+              >
+                <span className="font-semibold text-emerald-900">{link.label}</span>
+                {copyButton(link.path)}
               </div>
-            ) : null}
+            ))}
           </CardContent>
         </Card>
 
@@ -291,42 +342,46 @@ function AdminChainsContent() {
                   const acceptedCount = invite.participants.filter(
                     (p) => p.status === "accepted"
                   ).length;
-                  const url =
-                    typeof window !== "undefined"
-                      ? `${window.location.origin}/chain/${invite.id}`
-                      : `/chain/${invite.id}`;
 
                   return (
                     <div
                       key={invite.id}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3"
+                      className="rounded-2xl border border-slate-200 bg-white px-4 py-3"
                     >
-                      <div>
-                        <p className="font-bold text-slate-900">{invite.title}</p>
-                        <p className="mt-0.5 text-xs text-slate-500">
-                          {invite.participants.length} Teilnehmer · {acceptedCount} Zusagen ·{" "}
-                          {statusLabels[invite.status] ?? invite.status}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <a
-                          href={`/chain/${invite.id}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-sm font-semibold text-amber-800 hover:text-amber-900"
-                        >
-                          Open
-                        </a>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          className="rounded-full border-slate-300 bg-white text-slate-700"
-                          onClick={() => void copyUrl(url)}
-                        >
-                          <Copy className="size-4" /> {copied === url ? "Copied!" : "Copy link"}
-                        </Button>
-                      </div>
+                      <p className="font-bold text-slate-900">{invite.title}</p>
+                      <p className="mt-0.5 text-xs text-slate-600">
+                        {getChainInviteMode(invite) === "open" ? "Open-chain step" : "Ring"} ·{" "}
+                        {acceptedCount}/{invite.participants.length} Zusagen ·{" "}
+                        {statusLabels[invite.status] ?? invite.status}
+                      </p>
+                      <ul className="mt-3 divide-y divide-slate-100">
+                        {invite.participants.map((participant) => (
+                          <li
+                            key={participant.id}
+                            className="flex flex-wrap items-center justify-between gap-3 py-2 text-sm"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-900">
+                                {participant.label} ·{" "}
+                                {participantStatusLabels[participant.status]}
+                              </p>
+                              <p className="break-words text-slate-600">
+                                {participant.gives} → {participant.wants}
+                              </p>
+                              {participant.contact ? (
+                                <p className="break-words text-slate-900">{participant.contact}</p>
+                              ) : null}
+                            </div>
+                            {participant.token ? (
+                              copyButton(buildPersonalInvitePath(invite.id, participant.token))
+                            ) : (
+                              <span className="text-xs text-slate-500">
+                                Created before personal links
+                              </span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
                     </div>
                   );
                 })}

@@ -11,7 +11,17 @@ export type ChainInviteParticipant = {
   respondedAt: string | null;
   /** Optional contact shared on accept; revealed only once every participant accepted. */
   contact: string | null;
+  /** Secret of the personal link. Invites created before personal links have none. */
+  token?: string;
+  /** Open chain: this person gets their item before sending their own. */
+  receivesFirst?: boolean;
 };
+
+/**
+ * ring: a closed loop, everyone ships at the same time.
+ * open: one step of an open chain, a single person who receives first and sends on afterwards.
+ */
+export type ChainInviteMode = "ring" | "open";
 
 export type ChainInvite = {
   id: string;
@@ -39,6 +49,17 @@ export function deriveChainInviteStatus(invite: ChainInvite): ChainInviteStatus 
   return "pending";
 }
 
+export function getChainInviteMode(invite: ChainInvite): ChainInviteMode {
+  return invite.participants.length > 0 &&
+    invite.participants.every((participant) => participant.receivesFirst)
+    ? "open"
+    : "ring";
+}
+
+export function buildPersonalInvitePath(inviteId: string, token: string) {
+  return `/chain/${inviteId}/${token}`;
+}
+
 function normalizeWhitespace(value: string) {
   return value.trim().replace(/\s+/g, " ");
 }
@@ -60,6 +81,10 @@ export function createChainInviteId() {
   return globalThis.crypto.randomUUID().replace(/-/g, "").slice(0, 12);
 }
 
+function createParticipantToken() {
+  return globalThis.crypto.randomUUID().replace(/-/g, "");
+}
+
 export function validateChainInviteInput(
   payload: Record<string, unknown>
 ): ChainInviteValidationResult {
@@ -67,13 +92,18 @@ export function validateChainInviteInput(
   const title = normalizeWhitespace(`${payload.title ?? ""}`);
   const noteRaw = `${payload.note ?? ""}`.trim();
   const participantsRaw = Array.isArray(payload.participants) ? payload.participants : null;
+  const isOpen = payload.mode === "open";
 
   if (title.length < 3) {
     errors.push("Title must be at least 3 characters.");
   }
 
-  if (!participantsRaw || participantsRaw.length < 3) {
-    errors.push("A chain needs at least 3 participants.");
+  if (isOpen && participantsRaw?.length !== 1) {
+    errors.push("An open-chain step has exactly 1 participant.");
+  }
+
+  if (!isOpen && (!participantsRaw || participantsRaw.length < 2)) {
+    errors.push("A ring needs at least 2 participants.");
   }
 
   const participants: ChainInviteParticipant[] = [];
@@ -111,6 +141,8 @@ export function validateChainInviteInput(
         status: "pending",
         respondedAt: null,
         contact: null,
+        token: createParticipantToken(),
+        receivesFirst: isOpen,
       });
     });
   }
@@ -190,23 +222,75 @@ export function applyChainInviteResponse(input: {
   };
 }
 
-/**
- * Contacts are consent-gated: they only leave the server once every
- * participant has accepted. Until then (and after any decline) the
- * public payload carries no contact values.
- */
-export function sanitizeChainInvite(invite: ChainInvite): ChainInvite {
-  const revealContacts = deriveChainInviteStatus(invite) === "accepted";
-
-  if (revealContacts) {
-    return invite;
+export function findParticipantByToken(invite: ChainInvite, token: string) {
+  if (!token) {
+    return null;
   }
 
+  return invite.participants.find((participant) => participant.token === token) ?? null;
+}
+
+export type PersonalChainInvite = {
+  inviteId: string;
+  mode: ChainInviteMode;
+  status: ChainInviteStatus;
+  title: string;
+  note: string | null;
+  label: string;
+  gives: string;
+  receives: string;
+  listingUrl: string | null;
+  ownStatus: ChainInviteParticipantStatus;
+  acceptedCount: number;
+  participantCount: number;
+  /** Null until every participant accepted, and always null for an open-chain step. */
+  partners: {
+    receivesFrom: { label: string; contact: string | null };
+    givesTo: { label: string; contact: string | null };
+  } | null;
+};
+
+/**
+ * What one participant may see: their own trade, never the rest of the chain.
+ * Contacts are consent-gated: they only leave the server once every participant
+ * has accepted, and then only those of the two people this participant deals with.
+ */
+export function buildPersonalChainInvite(
+  invite: ChainInvite,
+  token: string
+): PersonalChainInvite | null {
+  const own = findParticipantByToken(invite, token);
+
+  if (!own) {
+    return null;
+  }
+
+  const count = invite.participants.length;
+  const index = invite.participants.indexOf(own);
+  const receivesFrom = invite.participants[(index - 1 + count) % count];
+  const givesTo = invite.participants[(index + 1) % count];
+  const mode = getChainInviteMode(invite);
+  const status = deriveChainInviteStatus(invite);
+
   return {
-    ...invite,
-    participants: invite.participants.map((participant) => ({
-      ...participant,
-      contact: null,
-    })),
+    inviteId: invite.id,
+    mode,
+    status,
+    title: invite.title,
+    note: invite.note,
+    label: own.label,
+    gives: own.gives,
+    receives: mode === "open" ? own.wants : receivesFrom.gives,
+    listingUrl: own.listingUrl,
+    ownStatus: own.status,
+    acceptedCount: invite.participants.filter((entry) => entry.status === "accepted").length,
+    participantCount: count,
+    partners:
+      mode === "ring" && status === "accepted"
+        ? {
+            receivesFrom: { label: receivesFrom.label, contact: receivesFrom.contact },
+            givesTo: { label: givesTo.label, contact: givesTo.contact },
+          }
+        : null,
   };
 }

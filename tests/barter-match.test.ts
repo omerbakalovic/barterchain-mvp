@@ -9,7 +9,7 @@ test("findChainsForListing returns valid cycles without duplicate traders", () =
   assert.ok(chains.length > 0);
 
   for (const chain of chains) {
-    assert.ok(chain.hopCount >= 3);
+    assert.ok(chain.hopCount >= 2);
     assert.equal(chain.listings.length, chain.hopCount);
 
     const traders = chain.listings.map((listing) => listing.trader);
@@ -39,4 +39,12 @@ test("findChainsForTradeRequest respects the requested hop limit", () => {
   });
 
   assert.ok(chains.every((chain) => chain.hopCount <= 4));
+});
+
+test("findChainsForListing includes direct two-person swaps", () => {
+  const chains = findChainsForListing("lena-espresso", 2, 6);
+
+  assert.ok(chains.length > 0);
+  assert.ok(chains.every((chain) => chain.hopCount === 2));
+  assert.ok(chains.some((chain) => chain.listings[1]?.id === "samir-lamp"));
 });

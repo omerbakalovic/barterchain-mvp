@@ -15,7 +15,7 @@ import {
 
 export const DEFAULT_MATCH_LIMIT = 6;
 export const DEFAULT_MATCH_MAX_HOPS = 6;
-export const MIN_MATCH_HOPS = 3;
+export const MIN_MATCH_HOPS = 2;
 export const MAX_MATCH_HOPS = 6;
 
 export type MatchEngineMode = "legacy" | "graph";

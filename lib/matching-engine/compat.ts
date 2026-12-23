@@ -42,7 +42,7 @@ export function enumerateGraphCompatibleChainsForListing(
 
   const chains = result.candidateCycles
     .filter(
-      (cycle) => cycle.length >= 3 && cycle.length <= maxHops && cycle.listingIds.includes(startId)
+      (cycle) => cycle.length >= 2 && cycle.length <= maxHops && cycle.listingIds.includes(startId)
     )
     .map((cycle) =>
       cycle.listingIds
@@ -51,7 +51,7 @@ export function enumerateGraphCompatibleChainsForListing(
     )
     .filter(
       (cycleListings) =>
-        cycleListings.length >= 3 &&
+        cycleListings.length >= 2 &&
         cycleListings.length === new Set(cycleListings.map((listing) => listing.id)).size
     )
     .map((cycleListings) => rotateListingsToStart(cycleListings, startId))
