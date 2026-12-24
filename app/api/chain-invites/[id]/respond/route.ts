@@ -9,6 +9,7 @@ import {
   type ChainInviteDecision,
 } from "@/lib/chain-invites";
 import {
+  ChainInviteStorageError,
   findChainInviteById,
   updateStoredChainInvite,
 } from "@/lib/chain-invite-store";
@@ -20,10 +21,25 @@ function resolveDecision(value: unknown): ChainInviteDecision | null {
   return null;
 }
 
-export async function POST(
-  request: Request,
-  context: { params: Promise<{ id: string }> }
-) {
+type RespondContext = { params: Promise<{ id: string }> };
+
+export async function POST(request: Request, context: RespondContext) {
+  try {
+    return await respond(request, context);
+  } catch (error) {
+    if (!(error instanceof ChainInviteStorageError)) {
+      throw error;
+    }
+
+    // Participants see this route, so the cause stays in the server log.
+    return NextResponse.json(
+      { message: "Deine Antwort konnte nicht gespeichert werden." },
+      { status: 503 }
+    );
+  }
+}
+
+async function respond(request: Request, context: RespondContext) {
   const { id } = await context.params;
   const invite = await findChainInviteById(id);
 

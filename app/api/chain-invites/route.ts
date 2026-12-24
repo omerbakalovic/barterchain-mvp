@@ -7,9 +7,22 @@ import {
   validateChainInviteInput,
 } from "@/lib/chain-invites";
 import {
+  ChainInviteStorageError,
   createStoredChainInvite,
   readChainInvites,
 } from "@/lib/chain-invite-store";
+
+// Both handlers check the admin key first, so the cause can be shown here.
+function storageErrorResponse(error: unknown) {
+  if (!(error instanceof ChainInviteStorageError)) {
+    throw error;
+  }
+
+  return NextResponse.json(
+    { message: `${error.message}. Check that the Supabase project is running.` },
+    { status: 503 }
+  );
+}
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
@@ -18,15 +31,19 @@ export async function GET(request: Request) {
     return NextResponse.json({ message: "Not found." }, { status: 404 });
   }
 
-  const invites = await readChainInvites();
+  try {
+    const invites = await readChainInvites();
 
-  return NextResponse.json({
-    invites: invites.map((invite) => ({
-      ...invite,
-      status: deriveChainInviteStatus(invite),
-    })),
-    count: invites.length,
-  });
+    return NextResponse.json({
+      invites: invites.map((invite) => ({
+        ...invite,
+        status: deriveChainInviteStatus(invite),
+      })),
+      count: invites.length,
+    });
+  } catch (error) {
+    return storageErrorResponse(error);
+  }
 }
 
 export async function POST(request: Request) {
@@ -54,13 +71,10 @@ export async function POST(request: Request) {
     );
   }
 
-  const persisted = await createStoredChainInvite(validation.data);
-
-  if (!persisted) {
-    return NextResponse.json(
-      { message: "Chain invite could not be stored." },
-      { status: 500 }
-    );
+  try {
+    await createStoredChainInvite(validation.data);
+  } catch (error) {
+    return storageErrorResponse(error);
   }
 
   return NextResponse.json(

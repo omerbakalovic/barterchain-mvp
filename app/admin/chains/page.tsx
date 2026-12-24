@@ -55,18 +55,26 @@ function AdminChainsContent() {
   const [messageTone, setMessageTone] = useState<"success" | "error">("success");
   const [createdLinks, setCreatedLinks] = useState<Array<{ label: string; path: string }>>([]);
   const [invites, setInvites] = useState<InviteWithStatus[]>([]);
+  const [loadError, setLoadError] = useState("");
   const [copied, setCopied] = useState("");
 
   const loadInvites = useCallback(async () => {
     try {
       const query = accessKey ? `?key=${encodeURIComponent(accessKey)}` : "";
       const response = await fetch(`/api/chain-invites${query}`);
-      const payload = await readJsonResponse<{ invites?: InviteWithStatus[] }>(response);
+      const payload = await readJsonResponse<{
+        invites?: InviteWithStatus[];
+        message?: string;
+      }>(response);
       if (response.ok && payload.invites) {
         setInvites(payload.invites);
+        setLoadError("");
+      } else if (response.status !== 404) {
+        // 404 only means the access key is missing or wrong.
+        setLoadError(payload.message || "Could not load chains.");
       }
     } catch {
-      // list stays empty; creation still works
+      setLoadError("Could not load chains.");
     }
   }, [accessKey]);
 
@@ -334,8 +342,15 @@ function AdminChainsContent() {
             </CardDescription>
           </CardHeader>
           <CardContent className="p-6 pt-0">
+            {loadError ? (
+              <p className="mb-3 rounded-2xl bg-rose-50 px-4 py-3 text-sm font-medium text-rose-700">
+                {loadError}
+              </p>
+            ) : null}
             {invites.length === 0 ? (
-              <p className="text-sm leading-6 text-slate-500">No chain invites yet.</p>
+              loadError ? null : (
+                <p className="text-sm leading-6 text-slate-500">No chain invites yet.</p>
+              )
             ) : (
               <div className="space-y-3">
                 {invites.map((invite) => {

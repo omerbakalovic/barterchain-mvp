@@ -19,6 +19,8 @@ the operator has lost one inexpensive item. No participant has lost anything.
 2. Send message 1. No link in it: strangers who send links look like phishing.
 3. On a yes, create an "Open-chain step" at `/admin/chains` and send message 2
    with the personal link.
+   If the admin page says "Could not save the chain", nothing was stored and
+   there is no link to send. Check that the Supabase project is running.
 4. Ship with a tracking number. Look for the next person while the parcel is on its way.
 5. When it has arrived and is fine, send message 3 with the next address.
 

@@ -58,21 +58,57 @@ function getChainInviteFilePath(env: NodeJS.ProcessEnv = process.env) {
   return path.join(getDataRoot(env), "chain-invites.json");
 }
 
-async function readFromLocalFile(env: NodeJS.ProcessEnv = process.env) {
+/**
+ * Thrown when chains cannot be read from or saved to durable storage. Chains
+ * carry real promises between people, so a database problem must never look
+ * like an empty list, a missing chain, or a successful save.
+ */
+export class ChainInviteStorageError extends Error {
+  constructor(action: string, detail: string) {
+    super(`Could not ${action}: ${detail}`);
+    this.name = "ChainInviteStorageError";
+  }
+}
+
+function storageError(action: string, detail: string) {
+  const error = new ChainInviteStorageError(action, detail.trim().slice(0, 200) || "unknown error");
+  console.error(`[barterchain] ${error.message}`);
+  return error;
+}
+
+/**
+ * Local files are for development only. On Vercel the data folder is a
+ * temporary directory that disappears with the server instance.
+ */
+function assertLocalFilesAreDurable(action: string, env: NodeJS.ProcessEnv) {
+  const onVercel = env.VERCEL === "1" || Boolean(env.VERCEL_ENV);
+
+  if (onVercel && !env.BARTERCHAIN_DATA_DIR?.trim()) {
+    throw storageError(action, "no database is configured");
+  }
+}
+
+async function readFromLocalFile(action: string, env: NodeJS.ProcessEnv) {
+  assertLocalFilesAreDurable(action, env);
+
   return fs
     .readFile(getChainInviteFilePath(env), "utf8")
     .then((content) => JSON.parse(content) as ChainInvite[])
     .catch(() => [] as ChainInvite[]);
 }
 
-async function writeToLocalFile(invites: ChainInvite[], env: NodeJS.ProcessEnv = process.env) {
+async function writeToLocalFile(action: string, invites: ChainInvite[], env: NodeJS.ProcessEnv) {
   const result = await writeJsonFileSafe(getChainInviteFilePath(env), invites);
-  return result.persisted;
+
+  if (!result.persisted) {
+    throw storageError(action, result.error ?? "");
+  }
 }
 
 export async function readChainInvites(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<ChainInvite[]> {
+  const action = "load chains";
   const supabase = getSupabaseClient(env);
 
   if (supabase) {
@@ -81,38 +117,49 @@ export async function readChainInvites(
       .select(ROW_COLUMNS)
       .order("created_at", { ascending: false });
 
-    if (!error && data) {
-      return (data as ChainInviteRow[]).map(fromRow);
+    if (error || !data) {
+      throw storageError(action, error?.message ?? "");
     }
+
+    return (data as ChainInviteRow[]).map(fromRow);
   }
 
-  const invites = await readFromLocalFile(env);
+  const invites = await readFromLocalFile(action, env);
   return invites.sort((left, right) => right.createdAt.localeCompare(left.createdAt));
 }
 
 export async function createStoredChainInvite(
   invite: ChainInvite,
   env: NodeJS.ProcessEnv = process.env
-): Promise<boolean> {
+): Promise<void> {
+  const action = "save the chain";
   const supabase = getSupabaseClient(env);
 
   if (supabase) {
-    const { error } = await supabase.from("chain_invites").insert(toRow(invite));
+    // Reading the row back proves that it was really stored.
+    const { data, error } = await supabase
+      .from("chain_invites")
+      .insert(toRow(invite))
+      .select("id")
+      .maybeSingle();
 
-    if (!error) {
-      return true;
+    if (error || !data) {
+      throw storageError(action, error?.message ?? "the database did not confirm it");
     }
+
+    return;
   }
 
-  const invites = await readFromLocalFile(env);
+  const invites = await readFromLocalFile(action, env);
   invites.push(invite);
-  return writeToLocalFile(invites, env);
+  await writeToLocalFile(action, invites, env);
 }
 
 export async function findChainInviteById(
   id: string,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<ChainInvite | null> {
+  const action = "load the chain";
   const supabase = getSupabaseClient(env);
 
   if (supabase) {
@@ -122,12 +169,14 @@ export async function findChainInviteById(
       .eq("id", id)
       .maybeSingle();
 
-    if (!error) {
-      return data ? fromRow(data as ChainInviteRow) : null;
+    if (error) {
+      throw storageError(action, error.message);
     }
+
+    return data ? fromRow(data as ChainInviteRow) : null;
   }
 
-  const invites = await readFromLocalFile(env);
+  const invites = await readFromLocalFile(action, env);
   return invites.find((invite) => invite.id === id) ?? null;
 }
 
@@ -135,6 +184,7 @@ export async function updateStoredChainInvite(
   invite: ChainInvite,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<ChainInvite | null> {
+  const action = "save the answer";
   const supabase = getSupabaseClient(env);
 
   if (supabase) {
@@ -145,12 +195,14 @@ export async function updateStoredChainInvite(
       .select("id")
       .maybeSingle();
 
-    if (!error) {
-      return data ? invite : null;
+    if (error) {
+      throw storageError(action, error.message);
     }
+
+    return data ? invite : null;
   }
 
-  const invites = await readFromLocalFile(env);
+  const invites = await readFromLocalFile(action, env);
   const index = invites.findIndex((entry) => entry.id === invite.id);
 
   if (index === -1) {
@@ -158,6 +210,6 @@ export async function updateStoredChainInvite(
   }
 
   invites[index] = invite;
-  await writeToLocalFile(invites, env);
+  await writeToLocalFile(action, invites, env);
   return invite;
 }
